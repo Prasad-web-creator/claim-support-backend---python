@@ -145,16 +145,20 @@ def test_tamil_continuity_uses_existing_dates_and_retains_original_messages():
     assert continuity["claimDateSourceTa"] == "மருத்துவமனையில் அனுமதிக்கப்பட்ட தேதி"
 
 
-def test_tamil_otp_message_localizes_both_mime_parts():
+def test_otp_message_stays_english_even_when_tamil_is_selected():
     from app.services.otp_service import _email_message
 
     message = _email_message("test@example.com", "123456", "sender@example.com", "ta")
-    assert "சரிபார்ப்புக் குறியீடு" in str(message["Subject"])
-    assert "123456" in message.get_body(("plain",)).get_content()
+    assert "verification code" in str(message["Subject"])
+    assert "சரிபார்ப்புக் குறியீடு" not in str(message["Subject"])
+    plain = message.get_body(("plain",)).get_content()
+    assert "123456" in plain
+    assert "Do not share it with anyone." in plain
     html = message.get_body(("html",)).get_content()
-    assert 'lang="ta"' in html
+    assert 'lang="en"' in html
     assert "123456" in html
-    assert "Do not share" not in html
+    assert "Do not share it with anyone." in html
+    assert "சரிபார்ப்புக் குறியீடு" not in html
 
 
 def test_tamil_prose_rejects_embedded_english_sentences_and_keeps_names():

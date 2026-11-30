@@ -127,25 +127,20 @@ async def _smtp_access_token() -> str | None:
 
 
 def _email_message(email: str, code: str, sender: str | None = None, language: Language = "en") -> EmailMessage:
+    # Always send OTP emails in English regardless of the selected UI/profile language.
+    del language
     app, minutes = settings.SMTP_FROM_NAME, _minutes()
     msg = EmailMessage()
-    if language == "ta":
-        msg["Subject"] = f"{app} சரிபார்ப்புக் குறியீடு"
-        intro = f"உங்கள் {app} சரிபார்ப்புக் குறியீடு {code}."
-        code_label = "உங்கள் சரிபார்ப்புக் குறியீடு:"
-        expiry = f"இந்தக் குறியீடு {minutes} நிமிடங்களுக்குச் செல்லும். இதை யாருடனும் பகிர வேண்டாம்."
-        unrequested = "இந்தக் குறியீட்டை நீங்கள் கோரவில்லை என்றால், இந்த மின்னஞ்சலைப் புறக்கணிக்கலாம்."
-    else:
-        msg["Subject"] = settings.OTP_EMAIL_SUBJECT.replace("{code}", code).replace("{minutes}", str(minutes)).replace("{app}", app)
-        intro = f"Your {app} verification code is {code}."
-        code_label = "Your verification code is:"
-        expiry = f"It is valid for {minutes} minutes. Do not share it with anyone."
-        unrequested = "If you did not request this code, you can ignore this email."
+    msg["Subject"] = settings.OTP_EMAIL_SUBJECT.replace("{code}", code).replace("{minutes}", str(minutes)).replace("{app}", app)
+    intro = f"Your {app} verification code is {code}."
+    code_label = "Your verification code is:"
+    expiry = f"It is valid for {minutes} minutes. Do not share it with anyone."
+    unrequested = "If you did not request this code, you can ignore this email."
     msg["From"] = formataddr((app, sender or settings.SMTP_FROM_EMAIL or settings.SMTP_USERNAME))
     msg["To"] = email
     msg.set_content(f"{intro}\n\n{expiry}\n{unrequested}")
     msg.add_alternative(
-        f"""<div lang="{language}" style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:auto;color:#111827">
+        f"""<div lang="en" style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:auto;color:#111827">
   <h2 style="color:#2563EB;margin-bottom:4px">{escape(app)}</h2>
   <p>{code_label}</p>
   <p style="font-size:32px;font-weight:bold;letter-spacing:8px;margin:16px 0">{code}</p>
