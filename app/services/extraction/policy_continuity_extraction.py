@@ -8,19 +8,16 @@ document. Extraction only — continuity itself is decided deterministically by
 """
 
 from app.core.logging import logger
+from app.services.coverage.policy_clause_search import MAX_POLICY_CHARS
 from app.services.llm.ai_client import extract_json_with_retry
 from app.services.llm.prompts import POLICY_CONTINUITY_EXTRACTION_PROMPT
 
 # Bump when the continuity fields or prompt change, so cached policies are re-read once.
-CONTINUITY_EXTRACTION_VERSION = 3
+CONTINUITY_EXTRACTION_VERSION = 4
 
 # The continuity facts live in their own object on the policy JSON, so this pass
 # can never overwrite what the main extraction (or the user) put at the top level.
 CONTINUITY_KEY = "continuity"
-
-# Policy schedules (where periods and renewal details are printed) sit at the
-# start of the document, so only the opening section is sent.
-MAX_CONTINUITY_TEXT_CHARS = 24000
 
 CONTINUITY_FIELDS = (
     "policyNumber",
@@ -56,7 +53,7 @@ async def extract_policy_continuity_fields(policy_text: str) -> dict:
     try:
         result = await extract_json_with_retry(
             system_prompt=POLICY_CONTINUITY_EXTRACTION_PROMPT,
-            user_content=policy_text[:MAX_CONTINUITY_TEXT_CHARS],
+            user_content=policy_text[:MAX_POLICY_CHARS],
             max_tokens=1500,
             operation_name="Policy Continuity Extraction",
         )

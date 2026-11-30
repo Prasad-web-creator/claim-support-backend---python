@@ -56,7 +56,7 @@ Do NOT decide whether coverage was continuous. Do NOT calculate anything. Extrac
 
 CRITICAL RULES:
 1. Return ONLY JSON. No markdown, no explanations.
-2. If a value is not explicitly written in the text, return null. Never infer a previous policy from the absence of one.
+2. If a value is not explicitly written for the insured policy, return null. Look for schedule, certificate, endorsement, and annexure entries throughout the document. Ignore generic renewal instructions, examples, and definitions.
 3. Return every date in YYYY-MM-DD format when the full date is written; otherwise copy it exactly as written.
 4. Policy numbers must be copied exactly as written.
 5. isRenewal: true ONLY if the text says the policy is a renewal (e.g. "Renewal", "Renewed", "Policy Year 3", "Renewal of policy no."); false ONLY if the text says it is a fresh/new policy (e.g. "Fresh", "New Business", "First Year"); otherwise null.

@@ -105,37 +105,14 @@ def prefill_from_continuity(policy_json: dict) -> dict:
 
     A value is returned only when the document states it; otherwise None.
     """
-    from app.services.analysis_interactive_orchestrator import (
-        _as_date,
-        _continuity_block,
-        _document_earliest_start,
-        _document_says_new,
-        _meaningful,
-    )
+    from app.services.analysis_interactive_orchestrator import document_policy_history
 
-    block = _continuity_block(policy_json)
-
-    is_renewal: Optional[bool] = None
-    if block.get("isRenewal") is True or _meaningful(block.get("previousPolicyNumber")):
-        is_renewal = True
-    elif _document_says_new(policy_json) is not None:
-        is_renewal = False
-
-    start = None
-    if is_renewal is True:
-        # When the policy was FIRST taken (before renewals), as the document proves it.
-        earliest = _document_earliest_start(policy_json)
-        start = earliest[0] if earliest else None
-    elif is_renewal is False:
-        start = _as_date(block.get("policyStartDate") or policy_json.get("policyStartDate"))
-
-    no_break = block.get("renewedWithoutBreak")
-    renewed_without_break = no_break if is_renewal is True and isinstance(no_break, bool) else None
-
+    facts = document_policy_history(policy_json)
+    start = facts["startDate"]
     return {
-        "isRenewal": is_renewal,
+        "isRenewal": facts["isRenewal"],
         "startDate": start.isoformat() if start else None,
-        "renewedWithoutBreak": renewed_without_break,
+        "renewedWithoutBreak": facts["renewedWithoutBreak"],
     }
 
 

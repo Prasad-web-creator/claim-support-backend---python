@@ -23,8 +23,9 @@ from app.models.multi_policy_session import MultiPolicyAnalysisSession
 from app.models.policy import Policy
 from app.models.prescription import Prescription
 from app.services.analysis_interactive_orchestrator import (
+    POLICY_HISTORY_QUESTION_IDS,
     _add_manual_prescription_context, _load_prescription_text, _persist_prescription_extraction,
-    _resolve_prescription_context,
+    _resolve_prescription_context, valid_policy_history_answer,
 )
 from app.services.extraction.json_validation import validate_extracted_json
 from app.services.extraction.prescription_extraction import extract_prescription_details
@@ -325,6 +326,13 @@ async def enqueue_answer(user_id: str, job_id: str, policy_id: str | None, answe
         answers[key] is None or answers[key] == "" or answers[key] == [] for key in required
     ):
         raise HTTPException(422, "Answer all required clarification questions.")
+    if any(
+        question["id"] in POLICY_HISTORY_QUESTION_IDS
+        and question["id"] in answers
+        and not valid_policy_history_answer(question, answers[question["id"]])
+        for question in entry.questions if question.get("id")
+    ):
+        raise HTTPException(422, "Enter a valid policy date or choose one of the answers shown.")
     updated = await _jobs().find_one_and_update(
         {"_id": job["_id"], "status": "waiting_for_user"},
         {"$set": {"status": "reanalyzing", "pendingAnswer": pending, "updatedAt": _utcnow(),

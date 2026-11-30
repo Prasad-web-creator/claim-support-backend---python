@@ -14,6 +14,7 @@ New / renewed policy decision tree.
 from datetime import date, datetime
 
 import pytest_asyncio
+import pytest
 
 import app.services.analysis_interactive_orchestrator as aio
 from app.models.policy import Policy
@@ -156,7 +157,7 @@ async def test_renewed_no_question_when_document_only_shows_current_period(tree)
 
 async def test_renewed_with_break_uses_document_date_without_asking(tree):
     tree["policy_json"] = policy_json(continuousCoverageSince="2022-01-01",
-                                      continuityEvidence=["Continuous coverage since 01/01/2022"])
+                                      continuityEvidence=["First inception date: 01/01/2022"])
     done = await tree["start"](datetime(2020, 1, 1), is_renewal=True, continuous=False)
     assert done["status"] == "complete"
     assert tree["analyzed_policy_json"]["waitingPeriodStartDate"] == CURRENT_START
@@ -547,3 +548,65 @@ async def test_confirmed_new_with_matching_date_goes_straight_to_report(tree):
     started = await tree["start"](datetime(2026, 4, 1), is_renewal=False)
     done = await tree["answer"](started, {"policy_new_or_renewed_conflict": "New policy (first year)"})
     assert done["status"] == "complete"
+
+
+async def test_unknown_type_then_new_uses_document_start(tree):
+    started = await tree["start"](None, is_renewal=None)
+    assert [q["id"] for q in started["questions"]] == ["policy_new_or_renewed"]
+    done = await tree["answer"](started, {"policy_new_or_renewed": aio.NEW_POLICY_OPTION})
+    assert done["status"] == "complete"
+    assert tree["analyzed_policy_json"]["waitingPeriodStartDate"] == CURRENT_START
+
+
+@pytest.mark.parametrize("answer, waiting_start", [(YES, "2022-04-01"), (NO, CURRENT_START)])
+async def test_renewal_with_only_previous_period_asks_first_date_and_break(tree, answer, waiting_start):
+    tree["policy_json"] = renewal_doc()
+    started = await tree["start"](None, is_renewal=None)
+    assert [q["id"] for q in started["questions"]] == ["policy_first_start_date", "policy_renewed_without_break"]
+    assert started["questions"][0]["initialDate"] == "2025-04-01"
+    assert tree["calls"] == 0
+    done = await tree["answer"](started, {"policy_first_start_date": "01-Apr-2022", "policy_renewed_without_break": answer})
+    assert done["status"] == "complete"
+    assert tree["analyzed_policy_json"]["waitingPeriodStartDate"] == waiting_start
+
+
+async def test_documented_renewal_and_continuity_need_no_questions(tree):
+    tree["policy_json"] = policy_json(continuousCoverageSince="2022-04-01",
+                                      continuityEvidence=["Continuous coverage since 01-Apr-2022"])
+    done = await tree["start"](None, is_renewal=None)
+    assert done["status"] == "complete"
+    assert tree["analyzed_policy_json"]["waitingPeriodStartDate"] == "2022-04-01"
+
+
+async def test_new_policy_can_use_a_labeled_first_start_without_a_period_start(tree):
+    tree["policy_json"] = policy_json(isRenewal=False, renewalInformation="Fresh policy",
+                                      continuousCoverageSince=CURRENT_START,
+                                      continuityEvidence=["First inception date: 01-Apr-2026"])
+    tree["policy_json"].pop("policyStartDate")
+    tree["policy_json"]["continuity"].pop("policyStartDate")
+    done = await tree["start"](None, is_renewal=None)
+    assert done["status"] == "complete"
+    assert tree["analyzed_policy_json"]["policyStartDate"] == CURRENT_START
+
+
+async def test_documented_first_inception_alone_still_asks_about_a_break(tree):
+    tree["policy_json"] = policy_json(isRenewal=True, continuousCoverageSince="2022-04-01",
+                                      continuityEvidence=["First inception date: 01-Apr-2022"])
+    started = await tree["start"](None, is_renewal=None)
+    assert [q["id"] for q in started["questions"]] == ["policy_renewed_without_break"]
+    done = await tree["answer"](started, {"policy_renewed_without_break": YES})
+    assert done["status"] == "complete"
+    assert tree["analyzed_policy_json"]["waitingPeriodStartDate"] == "2022-04-01"
+
+
+async def test_renewal_missing_current_date_asks_before_first_date(tree):
+    tree["policy_json"] = policy_json(isRenewal=True)
+    tree["policy_json"].pop("policyStartDate")
+    tree["policy_json"]["continuity"].pop("policyStartDate")
+    started = await tree["start"](None, is_renewal=None)
+    assert [q["id"] for q in started["questions"]] == ["policy_current_start_date"]
+    asked = await tree["answer"](started, {"policy_current_start_date": "01-Apr-2026"})
+    assert asked["questions"][0]["maxDate"] == CURRENT_START
+    done = await tree["answer"](asked, {"policy_first_start_date": "01-Apr-2022", "policy_renewed_without_break": NO})
+    assert done["status"] == "complete"
+    assert tree["analyzed_policy_json"]["waitingPeriodStartDate"] == CURRENT_START

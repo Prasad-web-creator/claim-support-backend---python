@@ -24,7 +24,7 @@ from app.services.extraction.json_validation import validate_extracted_json
 from app.services.extraction.policy_continuity_extraction import CONTINUITY_KEY, ensure_continuity_fields
 from app.services.coverage.business_rules import enforce_business_rules
 from app.services.coverage.coverage_analysis import analyze_coverage
-from app.services.coverage.policy_continuity import declared_policy_inputs
+from app.services.coverage.policy_continuity import declared_policy_inputs, parse_policy_date
 from app.services.coverage.report_generator import generate_report
 from app.services.coverage.presentation_language import MANUAL_REVIEW, localize_question, localize_report, tamil_text
 from app.services.coverage.verification import (
@@ -171,9 +171,15 @@ def _apply_declared_inception(policy_json: dict, policy_doc):
         start = current_start or inception
         basis = (f"You have a coverage gap in your policy continuity, so waiting periods count from the "
                  f"uploaded policy's start date ({start:%d-%b-%Y})")
-    else:
+    elif getattr(policy_doc, "continuous_renewal", None) is True:
         start = inception
         basis = f"Based on your inputs, this policy was first taken on {inception:%d-%b-%Y} and renewed every year without a break"
+    elif getattr(policy_doc, "continuous_renewal", None) is False:
+        start = inception
+        basis = f"Waiting periods count from the start of this policy period ({start:%d-%b-%Y})."
+    else:
+        start = inception
+        basis = None
 
     if current_start and start > current_start:
         # Cover cannot have started after the current period began.
@@ -182,7 +188,8 @@ def _apply_declared_inception(policy_json: dict, policy_doc):
                  f"from {current_start:%d-%b-%Y}")
 
     policy_json["waitingPeriodStartDate"] = start.isoformat()
-    policy_json["waitingPeriodBasis"] = basis
+    if basis:
+        policy_json["waitingPeriodBasis"] = basis
     policy_json.update(declared_policy_inputs(policy_doc))
     policy_json["declaredInceptionDate"] = policy_json["inceptionDate"] = inception.isoformat()
     policy_json["continuousRenewal"] = getattr(policy_doc, "continuous_renewal", None)
@@ -219,10 +226,10 @@ def _document_first_start_date(policy_json: dict):
       • it must be BEFORE the current policy period starts, and not in the future.
     """
     block = _continuity_block(policy_json)
-    stated = _as_date(block.get("continuousCoverageSince"))
+    stated = parse_policy_date(block.get("continuousCoverageSince"))
     if not stated:
         return None
-    current_start = _as_date(block.get("policyStartDate") or policy_json.get("policyStartDate"))
+    current_start = parse_policy_date(block.get("policyStartDate")) or parse_policy_date(policy_json.get("policyStartDate"))
     if current_start and stated >= current_start:
         return None
     if stated > datetime.now().date():
@@ -243,12 +250,12 @@ def _document_previous_period_start(policy_json: dict):
     same day). Cover is then proven continuous since at least that date. None otherwise.
     """
     block = _continuity_block(policy_json)
-    prev_start = _as_date(block.get("previousPolicyStartDate"))
-    prev_end = _as_date(block.get("previousPolicyEndDate"))
-    current_start = _as_date(block.get("policyStartDate") or policy_json.get("policyStartDate"))
+    prev_start = parse_policy_date(block.get("previousPolicyStartDate"))
+    prev_end = parse_policy_date(block.get("previousPolicyEndDate"))
+    current_start = parse_policy_date(block.get("policyStartDate")) or parse_policy_date(policy_json.get("policyStartDate"))
     if not (prev_start and prev_end and current_start):
         return None
-    if not (prev_start < prev_end < current_start) or (current_start - prev_end).days > 1:
+    if not (prev_start < prev_end <= current_start) or (current_start - prev_end).days > 1:
         return None
     if prev_start > datetime.now().date():
         return None
@@ -354,6 +361,8 @@ def _start_date_conflict_question(user_disp: str, doc_disp: str) -> dict:
 
 
 NEW_OR_RENEWED_QUESTION_ID = "policy_new_or_renewed_conflict"
+POLICY_RENEWAL_QUESTION_ID = "policy_new_or_renewed"
+CURRENT_START_QUESTION_ID = "policy_current_start_date"
 NEW_POLICY_OPTION = "New policy (first year)"
 RENEWED_POLICY_OPTION = "Renewed policy"
 
@@ -365,7 +374,7 @@ def _new_or_renewed_conflict_question(policy_json: dict) -> Optional[dict]:
     """
     block = _continuity_block(policy_json)
     previous_number = _meaningful(block.get("previousPolicyNumber"))
-    if block.get("isRenewal") is not True and not previous_number:
+    if document_policy_history(policy_json)["isRenewal"] is not True:
         return None
     renewal_text = _meaningful(block.get("renewalInformation"))
     if renewal_text:
@@ -396,8 +405,9 @@ def _document_says_new(policy_json: dict) -> Optional[str]:
     block = _continuity_block(policy_json)
     if block.get("isRenewal") is not False:
         return None
+    current_start = parse_policy_date(policy_json.get("policyStartDate")) or parse_policy_date(block.get("policyStartDate"))
     if (_meaningful(block.get("previousPolicyNumber")) or _as_date(block.get("previousPolicyStartDate"))
-            or _document_first_start_date(policy_json)):
+            or (current_start and _document_first_start_date(policy_json))):
         return None
     return _meaningful(block.get("renewalInformation"))
 
@@ -433,7 +443,7 @@ def _new_start_date_question(policy_json: dict) -> dict:
         "id": NEW_START_QUESTION_ID,
         "category": "eligibility",
         "title": "Policy Start Date",
-        "question": "When did this policy start? Pick the policy start date shown on your policy document.",
+        "question": "When did this policy start? Select the date your cover began.",
         "type": "date",
         "required": True,
         "options": [],
@@ -480,6 +490,10 @@ _NO_BREAK_WORDING = re.compile(
     re.IGNORECASE,
 )
 _BREAK_WORDING = re.compile(r"\bbreak\b|\blapsed?\b|\binterrupt|\bgap\b|\brevived\b", re.IGNORECASE)
+_CONTINUOUS_SINCE_WORDING = re.compile(
+    r"\b(?:(?:continuous|uninterrupted) (?:cover|coverage|insurance)|(?:cover|coverage|insurance) continuous)\s+(?:since|from)\b",
+    re.IGNORECASE,
+)
 
 
 def _document_break_statement(policy_json: dict):
@@ -492,8 +506,6 @@ def _document_break_statement(policy_json: dict):
     flag = block.get("renewedWithoutBreak")
     if not isinstance(flag, bool):
         flag = {"true": True, "false": False}.get(str(flag).strip().lower()) if flag is not None else None
-    if flag is None:
-        return None
     wording = _meaningful(block.get("renewalBreakStatement"))
     quotes = [wording] + [q for q in (block.get("continuityEvidence") or []) if isinstance(q, str)]
     for quote in quotes:
@@ -504,10 +516,19 @@ def _document_break_statement(policy_json: dict):
             return True, quote.strip()
         if flag is False and not says_no_break and _BREAK_WORDING.search(quote):
             return False, quote.strip()
+    if _document_first_start_date(policy_json):
+        for quote in quotes:
+            if _CONTINUOUS_SINCE_WORDING.search(quote):
+                return True, quote.strip()
     return None
 
 
 BREAK_CONFLICT_QUESTION_ID = "policy_renewal_break_conflict"
+POLICY_HISTORY_QUESTION_IDS = {
+    POLICY_RENEWAL_QUESTION_ID, CURRENT_START_QUESTION_ID, NEW_OR_RENEWED_QUESTION_ID,
+    NEW_START_QUESTION_ID, FIRST_START_QUESTION_ID, RENEWED_WITHOUT_BREAK_QUESTION_ID,
+    BREAK_CONFLICT_QUESTION_ID, "policy_inception_date_conflict", "policy_start_date_conflict",
+}
 
 
 def _break_conflict_question(policy_json: dict) -> Optional[dict]:
@@ -545,6 +566,108 @@ def _break_conflict_question(policy_json: dict) -> Optional[dict]:
 
 def _was_asked(session: AnalysisSession, question_id: str) -> bool:
     return any(q.id == question_id for q in (session.questions or []))
+
+
+def valid_policy_history_answer(question: dict, answer) -> bool:
+    if question.get("type") == "date":
+        picked = parse_policy_date(answer)
+        minimum = parse_policy_date(question.get("minDate"))
+        maximum = parse_policy_date(question.get("maxDate"))
+        return bool(picked and (not minimum or picked >= minimum) and (not maximum or picked <= maximum))
+    return answer in (question.get("options") or [])
+
+
+def document_policy_history(policy_json: dict, *, renewal: Optional[bool] = None) -> dict:
+    """Policy history the document supports, for both upload and analysis."""
+    block = _continuity_block(policy_json)
+    current_start = parse_policy_date(policy_json.get("policyStartDate")) or parse_policy_date(block.get("policyStartDate"))
+    document_first = _document_first_start_date(policy_json)
+    if renewal is None:
+        if (block.get("isRenewal") is True or _meaningful(block.get("previousPolicyNumber"))
+                or parse_policy_date(block.get("previousPolicyStartDate")) or (current_start and document_first)):
+            renewal = True
+        elif _document_says_new(policy_json) is not None:
+            renewal = False
+    first = None
+    if renewal is True:
+        first = document_first
+    elif renewal is False:
+        first = current_start or document_first
+    break_statement = _document_break_statement(policy_json) if renewal is True else None
+    return {
+        "isRenewal": renewal,
+        "startDate": first,
+        "renewedWithoutBreak": break_statement[0] if break_statement else None,
+        "currentStartDate": current_start,
+    }
+
+
+async def _complete_policy_history(session: AnalysisSession) -> Optional[dict]:
+    """Fill policy history from the PDF and pause for any remaining answers."""
+    pj = session.policy_json
+    renewal = pj.get("isRenewal")
+    facts = document_policy_history(pj, renewal=renewal if isinstance(renewal, bool) else None)
+    renewal = facts["isRenewal"]
+    if renewal is None:
+        if _was_asked(session, POLICY_RENEWAL_QUESTION_ID):
+            return None
+        return await _ask_clarification(session, [{
+            "id": POLICY_RENEWAL_QUESTION_ID,
+            "category": "eligibility",
+            "title": "New or Renewed Policy",
+            "question": "Is this a new policy in its first year, or a renewed policy?",
+            "type": "single_choice",
+            "required": True,
+            "options": [NEW_POLICY_OPTION, RENEWED_POLICY_OPTION],
+            "reason": "Waiting periods depend on whether this is the first year of cover or a renewal.",
+        }])
+
+    pj["isRenewal"] = renewal
+    current_start = facts["currentStartDate"]
+    declared_first = parse_policy_date(pj.get("declaredInceptionDate"))
+    first = declared_first or facts["startDate"]
+    declared_break_answer = isinstance(pj.get("continuousRenewal"), bool)
+    questions = []
+    if renewal:
+        if not current_start:
+            question = _new_start_date_question(pj)
+            question.update(id=CURRENT_START_QUESTION_ID, title="Current Policy Start Date",
+                            question="When did the current policy period start?",
+                            reason="The current policy period helps determine coverage on the treatment date.")
+            if not _was_asked(session, CURRENT_START_QUESTION_ID):
+                return await _ask_clarification(session, [question])
+        if not first:
+            questions.append(_first_start_date_question(pj))
+        if not declared_break_answer:
+            pj["continuousRenewal"] = facts["renewedWithoutBreak"]
+        if pj["continuousRenewal"] is None:
+            questions.append(_renewed_without_break_question())
+    elif not first:
+        questions.append(_new_start_date_question(pj))
+
+    if current_start:
+        pj["policyStartDate"] = current_start.isoformat()
+    questions = [q for q in questions if not _was_asked(session, q["id"])]
+    if questions:
+        return await _ask_clarification(session, questions)
+
+    if not renewal and first:
+        pj["policyStartDate"] = (current_start or first).isoformat()
+        pj["waitingPeriodStartDate"] = first.isoformat()
+        pj.setdefault("waitingPeriodBasis", f"This new policy started on {first:%d-%b-%Y}.")
+    if renewal and first and isinstance(pj.get("continuousRenewal"), bool):
+        if current_start:
+            first = min(first, current_start)
+        if declared_break_answer and not declared_first:
+            pj["documentedInceptionDate"] = first.isoformat()
+        start = first if pj["continuousRenewal"] else current_start
+        if start:
+            pj["waitingPeriodStartDate"] = start.isoformat()
+            if not pj["continuousRenewal"] and first < start:
+                pj["waitingPeriodBasis"] = f"After a break in renewals, waiting periods count from {start:%d-%b-%Y}."
+            else:
+                pj.setdefault("waitingPeriodBasis", f"Waiting periods count from {start:%d-%b-%Y}.")
+    return None
 
 
 def _renewed_next_question(session: AnalysisSession, policy_json: dict) -> Optional[dict]:
@@ -1062,17 +1185,27 @@ async def run_single_policy_analysis(
 
     # Waiting periods run from the inception date the user declared (first start,
     # before any renewals). The user's manual inputs are authoritative and not overridden by the document.
+    policy_json.update(declared_policy_inputs(policy_doc))
+    current_start = document_policy_history(policy_json)["currentStartDate"]
+    if current_start:
+        policy_json["policyStartDate"] = current_start.isoformat()
+    elif policy_doc and (saved_start := parse_policy_date(policy_doc.policy_start_date)):
+        policy_json["policyStartDate"] = saved_start.isoformat()
+    if not parse_policy_date(policy_json.get("policyEndDate")):
+        document_end = parse_policy_date(_continuity_block(policy_json).get("policyEndDate"))
+        if document_end:
+            policy_json["policyEndDate"] = document_end.isoformat()
     declared_start = _apply_declared_inception(policy_json, policy_doc)
     declared_renewal = getattr(policy_doc, "is_renewal", None)
 
     # New or renewed disagrees with what the document explicitly says: confirm that
     # first, because it decides which date the waiting periods count from.
-    if declared_start and declared_renewal is False:
+    if declared_renewal is False:
         type_question = _new_or_renewed_conflict_question(policy_json)
         if type_question:
             logger.info("[Claim Analysis] Policy declared new, but the document says renewal; asking the user.")
             return await _ask_clarification(session, [type_question])
-    if declared_start and declared_renewal is True:
+    if declared_renewal is True:
         type_question = _renewed_but_document_new_question(policy_json)
         if type_question:
             logger.info("[Claim Analysis] Policy declared renewed, but the document says new; asking the user.")
@@ -1080,7 +1213,7 @@ async def run_single_policy_analysis(
 
     # Renewed: the break answer and the first start date are checked against what the
     # document explicitly states (break first, then the first start date when no break).
-    if declared_start and declared_renewal is True:
+    if declared_renewal is True:
         renewed_question = _renewed_next_question(session, policy_json)
         if renewed_question:
             logger.info(f"[Claim Analysis] Renewed policy answers differ from the document; asking '{renewed_question['id']}'.")
@@ -1118,6 +1251,10 @@ async def run_single_policy_analysis(
         policy_json["policyStartDate"] = user_dt.strftime("%Y-%m-%d")
     elif user_dt and doc_dt and user_dt.date() == doc_dt.date():
         policy_json["policyStartDate"] = user_dt.strftime("%Y-%m-%d")
+
+    history_question = await _complete_policy_history(session)
+    if history_question:
+        return history_question
 
     log_section("Rule Engine & Eligibility")
     logger.info("[Rule Engine] Evaluating policy rules, waiting periods, and exclusions...")
@@ -1932,6 +2069,16 @@ async def resume_analysis_session(
             questionId=q_id,
             answer=answer_val
         ))
+
+    renewal_answer = answers.get(POLICY_RENEWAL_QUESTION_ID)
+    if renewal_answer in (NEW_POLICY_OPTION, RENEWED_POLICY_OPTION):
+        session.policy_json["isRenewal"] = renewal_answer == RENEWED_POLICY_OPTION
+        await _save_policy_answers(session, is_renewal=session.policy_json["isRenewal"])
+
+    current_start_answer = parse_policy_date(answers.get(CURRENT_START_QUESTION_ID))
+    if current_start_answer:
+        session.policy_json["policyStartDate"] = current_start_answer.isoformat()
+        await _save_policy_answers(session, policy_start_date=_as_datetime(current_start_answer))
     
     # New or renewed: asked when the user's answer disagrees with what the document
     # explicitly says (entered New, document says renewal; or entered Renewed,
@@ -1982,14 +2129,12 @@ async def resume_analysis_session(
         if not session.policy_json:
             session.policy_json = {}
         pj = session.policy_json
-        picked = _date_from_answer(new_start_ans)
-        doc_start = _as_date(pj.get("policyStartDate"))
+        picked = parse_policy_date(new_start_ans)
+        doc_start = parse_policy_date(pj.get("policyStartDate"))
         if not picked:
             # Unreadable: the document's start date is used.
             logger.warning(f"[Clarification] Policy start date answer not understood")
             picked = doc_start
-        else:
-            picked = picked.date()
         if picked and doc_start and picked != doc_start and not _was_asked(session, "policy_start_date_conflict"):
             logger.info("[Clarification] Entered start date differs from the document's; asking which to use.")
             return await _ask_clarification(
@@ -2049,10 +2194,9 @@ async def resume_analysis_session(
             session.policy_json = {}
         pj = session.policy_json
         if first_start_ans:
-            picked = _date_from_answer(first_start_ans)
+            picked = parse_policy_date(first_start_ans)
             if picked:
-                picked = picked.date()
-                current_start = _as_date(pj.get("policyStartDate"))
+                current_start = parse_policy_date(pj.get("policyStartDate"))
                 if current_start and picked > current_start:
                     # Cover cannot have first started after this policy period began.
                     picked = current_start
@@ -2074,8 +2218,24 @@ async def resume_analysis_session(
             chosen = _date_from_answer(inception_ans)
             if chosen:
                 pj["declaredInceptionDate"] = pj["inceptionDate"] = chosen.date().isoformat()
-        # Next question on the renewed path, or settle the waiting-period start.
-        follow_up = await _continue_renewed(session)
+        if _was_asked(session, NEW_OR_RENEWED_QUESTION_ID) or break_conflict_ans or inception_ans:
+            follow_up = await _continue_renewed(session)
+            if follow_up:
+                return follow_up
+        else:
+            fields = {}
+            if first_start_ans and picked:
+                fields["inception_date"] = _as_datetime(picked)
+            if break_ans and no_break is not None:
+                fields["continuous_renewal"] = no_break
+            if fields:
+                await _save_policy_answers(session, **fields)
+            follow_up = _renewed_next_question(session, pj)
+            if follow_up:
+                return await _ask_clarification(session, [follow_up])
+
+    if answers.keys() & POLICY_HISTORY_QUESTION_IDS:
+        follow_up = await _complete_policy_history(session)
         if follow_up:
             return follow_up
 

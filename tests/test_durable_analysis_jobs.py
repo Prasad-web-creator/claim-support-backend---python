@@ -191,7 +191,9 @@ async def test_answer_queue_persists_only_questions_for_selected_policy(queue_db
     job = await jobs.create_job("owner", jobs._consent_version(), True)
     oid = ObjectId(job["id"])
     await MultiPolicyAnalysisSession(id=oid, user_id="owner", durable_job=True, policy_analyses=[
-        PolicyAnalysisEntry(policy_id="one", status="waiting_for_user", questions=[{"id": "date"}]),
+        PolicyAnalysisEntry(policy_id="one", status="waiting_for_user", questions=[
+            {"id": "policy_first_start_date", "type": "date", "minDate": "1970-01-01", "maxDate": "2026-01-01"},
+        ]),
         PolicyAnalysisEntry(policy_id="two", status="waiting_for_user", questions=[{"id": "member"}]),
     ]).insert()
     await queue_db.analysis_jobs.update_one({"_id": oid}, {"$set": {
@@ -200,12 +202,17 @@ async def test_answer_queue_persists_only_questions_for_selected_policy(queue_db
     with pytest.raises(HTTPException) as incorrect_question:
         await jobs.enqueue_answer("owner", job["id"], "one", {"member": True})
     assert incorrect_question.value.status_code == 422
-    result = await jobs.enqueue_answer("owner", job["id"], "one", {"date": "2025-01-20"})
+    for invalid_date in ("May 2020", "31-Feb-2025", "02-Jan-2026"):
+        with pytest.raises(HTTPException) as invalid:
+            await jobs.enqueue_answer("owner", job["id"], "one", {"policy_first_start_date": invalid_date})
+        assert invalid.value.status_code == 422
+    answers = {"policy_first_start_date": "20-Jan-2025"}
+    result = await jobs.enqueue_answer("owner", job["id"], "one", answers)
     assert result["status"] == "reanalyzing"
     saved = await queue_db.analysis_jobs.find_one({"_id": oid})
-    assert saved["pendingAnswer"] == {"policyId": "one", "answers": {"date": "2025-01-20"}}
+    assert saved["pendingAnswer"] == {"policyId": "one", "answers": answers}
     monkeypatch.setattr(jobs, "_process_job", AsyncMock(return_value={"status": "completed"}))
     await jobs._run_claimed(await jobs._claim_job())
-    repeated = await jobs.enqueue_answer("owner", job["id"], "one", {"date": "2025-01-20"})
+    repeated = await jobs.enqueue_answer("owner", job["id"], "one", answers)
     assert repeated["status"] == "completed"
     assert await jobs._claim_job() is None

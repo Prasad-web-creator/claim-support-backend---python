@@ -293,7 +293,8 @@ async def flow(monkeypatch, db):
     }
 
     async def start():
-        policy = Policy(user_id=USER, policy_name="Policy A", insurance_company="TestInsurer", grid_fs_file_id="file-policy")
+        policy = Policy(user_id=USER, policy_name="Policy A", insurance_company="TestInsurer",
+                        grid_fs_file_id="file-policy", is_renewal=False)
         await policy.insert()
         rx = Prescription(user_id=USER, is_manual=True, grid_fs_file_id="", extracted_prescription_text="lasik surgery")
         await rx.insert()
@@ -489,15 +490,20 @@ async def test_bariatric_surgery_reaches_the_question_not_a_builtin_exclusion(fl
 
 
 async def test_no_question_when_rule_engine_already_decides(flow, monkeypatch):
-    """A policy without dates goes to manual review; asking for the eye power would be pointless."""
-    async def undated_policy(text):
-        return {"extractedJson": dict(VALID_POLICY_JSON)}
+    """Once the user provides the missing start, an expired policy needs no medical verification."""
+    async def expired_policy(text):
+        return {"extractedJson": dict(VALID_POLICY_JSON, policyEndDate="2020-12-31")}
 
-    monkeypatch.setattr(aio, "extract_policy_details", undated_policy)
+    monkeypatch.setattr(aio, "extract_policy_details", expired_policy)
     result = await flow["start"]()
+    assert [q["id"] for q in result["questions"]] == ["policy_new_start_date"]
+    result = await aio.resume_analysis_session(
+        session_id=result["sessionId"], user_id=USER,
+        answers={"policy_new_start_date": "01-Jan-2020"},
+    )
 
     assert result["status"] == "complete"
-    assert result["overallStatus"] == "Manual Review Required"
+    assert result["overallStatus"] == "Not Covered"
     assert not (await AnalysisSession.get(result["sessionId"])).pending_analysis
 
 

@@ -580,6 +580,8 @@ def declared_policy_continuity(policy_json: Optional[dict], prescription_json: O
         or pj.get("userEnteredInceptionDate")
     )
     inception = parse_policy_date(inception_val)
+    inception_from_document = inception is None
+    inception = inception or parse_policy_date(pj.get("documentedInceptionDate"))
     if not inception:
         return None
     start = parse_policy_date(pj.get("policyStartDate") or pj.get("startDate"))
@@ -625,7 +627,7 @@ def declared_policy_continuity(policy_json: Optional[dict], prescription_json: O
         summary_ta = "பதிவேற்றிய ஆவணத்திலிருந்து தற்போதைய காப்பீட்டுக் காலத்தைப் படிக்க முடியவில்லை."
     elif claim < inception:
         status = STATUS_UNKNOWN
-        summary = (f"The claim date {_fmt(claim)} is before the policy inception date you entered "
+        summary = (f"The claim date {_fmt(claim)} is before the policy inception date "
                    f"({_fmt(inception)}), so it is not covered by this policy.")
         summary_ta = f"கோரிக்கை தேதி {_fmt_ta(claim)}, நீங்கள் உள்ளிட்ட தொடக்கத் தேதி {_fmt_ta(inception)}க்கு முன் வருகிறது. அந்தத் தேதிக்கு இந்தக் காப்பீடு பொருந்தாது."
     elif claim > end:
@@ -682,7 +684,7 @@ def declared_policy_continuity(policy_json: Optional[dict], prescription_json: O
         "summaryTa": summary_ta,
         "declared": True,
         "originalPolicyStartDate": _iso(inception),
-        "originalPolicyStartSource": "Entered by you",
+        "originalPolicyStartSource": "Policy document" if inception_from_document else "Entered by you",
         # Break dates are no longer collected; any stored by older app versions are not shown.
         "coverRestartDate": None,
         "breakStartDate": None,

@@ -130,6 +130,20 @@ async def test_renewal_clauses_alone_do_not_mean_renewed(db, monkeypatch):
     assert _continuity_part(data) == EMPTY
 
 
+async def test_continuity_extraction_reads_annexures_past_the_opening(monkeypatch):
+    from app.services.extraction import policy_continuity_extraction as extraction
+
+    annexure = "Endorsement: renewed without a break in coverage."
+
+    async def read_policy(**kwargs):
+        assert annexure in kwargs["user_content"]
+        return {"extractedJson": {"renewedWithoutBreak": True, "renewalBreakStatement": annexure}}
+
+    monkeypatch.setattr(extraction, "extract_json_with_retry", read_policy)
+    result = await extraction.extract_policy_continuity_fields("Terms and conditions.\n" * 2000 + annexure)
+    assert result["renewedWithoutBreak"] is True
+
+
 @pytest.mark.asyncio
 async def test_previous_policy_number_means_renewed(db, monkeypatch):
     _mock_continuity(monkeypatch, {"policyStartDate": "2026-04-01", "isRenewal": None, "previousPolicyNumber": "OLD/123"})

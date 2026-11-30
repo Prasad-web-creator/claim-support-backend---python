@@ -173,6 +173,36 @@ async def test_each_policy_follows_its_own_questions(multi):
     assert result["status"] == "completed"
 
 
+async def test_durable_analysis_asks_for_missing_history_per_policy(multi):
+    await multi["add_policy"]("unknown", SILENT, None, is_renewal=None)
+    await multi["add_policy"]("documented", FRESH, None, is_renewal=None)
+    rx = await Prescription(user_id=USER, is_manual=False, grid_fs_file_id="file-rx").insert()
+    parent = await mpo.create_multi_policy_session(USER, str(rx.id), list(multi["ids"].values()), durable_id=ObjectId())
+
+    result = await mpo.run_multi_policy_analysis(parent, USER)
+    assert multi["entry"](result, "documented")["status"] == "completed"
+    unknown = multi["entry"](result, "unknown")
+    assert [q["id"] for q in unknown["questions"]] == ["policy_new_or_renewed"]
+
+    parent = await MultiPolicyAnalysisSession.get(parent.id)
+    type_answer = {"policy_new_or_renewed": aio.RENEWED_POLICY_OPTION}
+    result = await mpo.resume_durable_policy_analysis(parent, unknown["policyId"], type_answer)
+    expected = ["policy_first_start_date", "policy_renewed_without_break"]
+    assert [q["id"] for q in multi["entry"](result, "unknown")["questions"]] == expected
+
+    parent = await MultiPolicyAnalysisSession.get(parent.id)
+    recovered = await mpo.resume_durable_policy_analysis(parent, unknown["policyId"], type_answer)
+    assert [q["id"] for q in multi["entry"](recovered, "unknown")["questions"]] == expected
+
+    parent = await MultiPolicyAnalysisSession.get(parent.id)
+    done = await mpo.resume_durable_policy_analysis(parent, unknown["policyId"], {
+        "policy_first_start_date": "01-Apr-2024", "policy_renewed_without_break": NO,
+    })
+    assert done["status"] == "completed"
+    assert multi["entry"](done, "documented")["status"] == "completed"
+    assert (await multi["record"]("unknown")).continuous_renewal is False
+
+
 async def test_break_kept_against_the_document_shows_a_gap(multi):
     await multi["add_policy"]("A", RENEWAL_NO_BREAK, datetime(2026, 3, 20), is_renewal=False)
     await multi["start"]()

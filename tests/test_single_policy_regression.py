@@ -83,13 +83,14 @@ async def single(monkeypatch, db):
 
     monkeypatch.setattr(aio, "_background_post_processing", fake_background)
 
-    async def add_policy(cached=False, start_date=None, user=USER):
+    async def add_policy(cached=False, start_date=datetime(2025, 1, 1), user=USER):
         policy = Policy(
             user_id=user,
             policy_name="Policy A",
             insurance_company="TestInsurer",
             grid_fs_file_id="file-policy",
             policy_start_date=start_date,
+            is_renewal=False,
             extracted_policy_text="CACHED POLICY TEXT" if cached else "",
             extracted_policy_json=dict(VALID_POLICY_JSON) if cached else {},
         )
@@ -445,15 +446,19 @@ async def test_background_metadata_flag_defaults_to_full_extraction(single, monk
 # ──────────────────────────────────────────────────────────────────────────────
 
 async def test_single_policy_report_carries_policy_continuity(single):
-    policy = await single.add_policy()
+    policy = await single.add_policy(start_date=None)
     rx = await single.add_prescription()
 
     result = await aio.start_analysis_session(
         user_id=USER, prescription_id=str(rx.id), policy_doc_id=str(policy.id)
     )
+    assert [q["id"] for q in result["questions"]] == ["policy_new_start_date"]
+    result = await aio.resume_analysis_session(
+        session_id=result["sessionId"], user_id=USER,
+        answers={"policy_new_start_date": "01-Jan-2025"},
+    )
 
-    # The test policy states no period, so continuity cannot be established —
-    # and missing history is never reported as a gap.
+    # The policy end date remains unknown after the user supplies the start date.
     continuity = result["policyContinuity"]
     assert continuity["statusCode"] == "CANNOT_BE_ESTABLISHED"
     assert continuity["coverageGaps"] == []
