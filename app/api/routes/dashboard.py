@@ -11,6 +11,7 @@ router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
 from app.models.policy import Policy
 from app.models.prescription import Prescription
+from app.models.upload_state import NOT_PENDING
 
 @router.get("")
 async def get_dashboard_stats(current_user: dict = Depends(get_current_user)):
@@ -22,10 +23,10 @@ async def get_dashboard_stats(current_user: dict = Depends(get_current_user)):
     import asyncio
     
     async def get_total_policies():
-        return await Policy.find(Policy.user_id == user_id).count()
+        return await Policy.find(Policy.user_id == user_id, NOT_PENDING).count()
         
     async def get_total_prescriptions():
-        return await Prescription.find(Prescription.user_id == user_id).count()
+        return await Prescription.find(Prescription.user_id == user_id, NOT_PENDING).count()
         
     async def get_total_reports():
         return await AnalysisReport.find(AnalysisReport.user_id == user_id).count()

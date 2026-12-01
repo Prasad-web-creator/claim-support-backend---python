@@ -28,6 +28,9 @@ class Policy(Document):
     # False for a new (first-year) policy, True for a renewed one.
     is_renewal: Optional[bool] = Field(default=None, alias="isRenewal")
     continuous_renewal: Optional[bool] = Field(default=None, alias="continuousRenewal")
+    # True while an upload from New check is still being read or answered; the
+    # record stays out of lists until the app confirms it, and stale ones are removed.
+    upload_pending: Optional[bool] = Field(default=None, alias="uploadPending")
     # The one break in renewals: cover lapsed on break_start_date and began again on cover_restart_date.
     break_start_date: Optional[Union[datetime, str]] = Field(default=None, alias="breakStartDate")
     cover_restart_date: Optional[Union[datetime, str]] = Field(default=None, alias="coverRestartDate")

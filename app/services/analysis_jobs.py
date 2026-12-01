@@ -203,7 +203,7 @@ async def enqueue_prescription(user_id: str, job_id: str, prescription_id: str) 
     updated = await _jobs().find_one_and_update(
         {"_id": job["_id"], "status": "created", "expiresAt": {"$gt": _utcnow()}},
         {"$set": {"status": "queued", "pendingPrescription": prescription_id, "updatedAt": _utcnow()},
-         "$unset": {"error": "", "preparedPrescription": "", "prescriptionValid": ""}},
+         "$unset": {"error": "", "preparedPrescription": "", "prescriptionValid": "", "prescriptionReadable": ""}},
         return_document=ReturnDocument.AFTER,
     )
     if updated is None:
@@ -237,6 +237,8 @@ async def serialize_job(job: dict) -> dict:
         ),
         "result": result, "error": job.get("error"),
         "prescriptionValid": job.get("prescriptionValid"),
+        # False only when no text could be read; a readable non-prescription is True.
+        "prescriptionReadable": job.get("prescriptionReadable"),
         "agreementVersion": job["consent"]["version"],
         "createdAt": job["createdAt"], "expiresAt": job["expiresAt"],
     }
@@ -391,7 +393,13 @@ async def _process_job(job: dict) -> dict:
         prescription_id = job["pendingPrescription"]
         rx = await _resolve_prescription_context(job["userId"], prescription_id)
         text = await _load_prescription_text(rx, job["userId"])
-        extracted = (await extract_prescription_details(text)).get("extractedJson") or {}
+        if len((text or "").strip()) < 10:
+            # No text could be read (blurred photo, blank page): told apart from a
+            # readable document that simply is not a prescription.
+            return {"status": "created", "preparedPrescription": prescription_id, "prescriptionValid": False,
+                    "prescriptionReadable": False,
+                    "error": "Upload a readable prescription or enter medical details manually."}
+        extracted =(await extract_prescription_details(text)).get("extractedJson") or {}
         # Same order as the shared multi-policy extraction: validate, then tag manual input.
         validation = validate_extracted_json({}, extracted)
         prescription_json = validation["validatedPrescriptionJson"]
@@ -405,7 +413,8 @@ async def _process_job(job: dict) -> dict:
                 fallback_original_name="Prescription",
             )
         error = None if valid else "Upload a readable prescription or enter medical details manually."
-        return {"status": "created", "preparedPrescription": prescription_id, "prescriptionValid": valid, "error": error}
+        return {"status": "created", "preparedPrescription": prescription_id, "prescriptionValid": valid,
+                "prescriptionReadable": True, "error": error}
     parent = await MultiPolicyAnalysisSession.get(job["_id"])
     if parent is not None and parent.user_id != job["userId"]:
         raise RuntimeError("Analysis ownership mismatch")
@@ -507,7 +516,7 @@ async def _run_claimed(job: dict) -> None:
         failed = {"status": "failed", "error": "Analysis could not be completed.", "updatedAt": _utcnow()}
         if job.get("pendingPrescription"):
             failed.update(status="created", preparedPrescription=job["pendingPrescription"], prescriptionValid=False,
-                          error="Upload a readable prescription or enter medical details manually.")
+                          prescriptionReadable=False, error="Upload a readable prescription or enter medical details manually.")
         await _jobs().update_one(active, {
             "$set": failed,
             "$unset": {"leaseToken": "", "leaseUntil": "", "pendingAnswer": "", "pendingRetry": "", "pendingPrescription": ""},

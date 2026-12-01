@@ -128,6 +128,7 @@ class Settings(BaseSettings):
     ORPHAN_CLEANUP_INTERVAL_HOURS: int = Field(default=24, ge=1, le=168)
     ORPHAN_CLEANUP_GRACE_HOURS: int = Field(default=24, ge=1, le=720)
     MAINTENANCE_CHECK_INTERVAL_MINUTES: int = Field(default=15, ge=1, le=60)
+    PENDING_UPLOAD_GRACE_MINUTES: int = Field(default=120, ge=0, le=10080, description="Remove New check uploads never confirmed (app closed, connection lost, upload stopped) after this many minutes. Zero keeps them.")
     STORAGE_MONITOR_ENABLED: bool = True
     STORAGE_MONITOR_INTERVAL_HOURS: int = Field(default=24, ge=1, le=168)
     STORAGE_CAPACITY_BYTES: int = Field(default=536870912, gt=0)

@@ -29,6 +29,9 @@ class Prescription(Document):
 
     # Extraction Data
     is_manual: bool = Field(default=False, alias="isManual")
+    # True while an upload from New check is still being read or answered; the
+    # record stays out of lists until the app confirms it, and stale ones are removed.
+    upload_pending: Optional[bool] = Field(default=None, alias="uploadPending")
     extracted_prescription_text: Optional[str] = Field(default="", alias="extractedPrescriptionText")
     extracted_prescription_json: Optional[dict] = Field(default_factory=dict, alias="extractedPrescriptionJson")
     processing_status: str = Field(default="completed", alias="processingStatus") # pending, processing, completed, failed

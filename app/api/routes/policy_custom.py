@@ -6,6 +6,7 @@ from beanie import PydanticObjectId
 from app.core.logging import logger
 from app.middleware.auth import get_current_user
 from app.models.policy import Policy
+from app.models.upload_state import NOT_PENDING
 from app.services.analysis_jobs import require_analysis_consent
 
 router = APIRouter(prefix="/policies", tags=["Policy Custom"])
@@ -36,7 +37,8 @@ async def get_policies_summary(current_user: dict = Depends(get_current_user)):
     # We only return policies that have successfully completed extraction
     policies = await Policy.find(
         Policy.user_id == user_id,
-        Policy.processing_status == "completed"
+        Policy.processing_status == "completed",
+        NOT_PENDING,
     ).sort("-_id").to_list()
     
     # Format according to spec, returning holder name, start and end dates (DD-MM-YYYY)

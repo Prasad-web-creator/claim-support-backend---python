@@ -218,6 +218,42 @@ def _multi_group(session: MultiPolicyAnalysisSession, reports_by_id: dict) -> di
     }
 
 
+# A durable check whose job ended this way never finished: History shows it as
+# failed, with no policy still "waiting for your answer" or "checking".
+_JOB_FAILED = ("failed", "expired")
+_ROW_FINISHED = ("completed", "manual_review_required", "failed", "invalid")
+
+
+async def _failed_jobs(user_id: str, sessions) -> set:
+    """Ids of the durable sessions whose analysis job failed or expired."""
+    ids = [s.id for s in sessions if getattr(s, "durable_job", False)]
+    if not ids:
+        return set()
+    from app.services.analysis_jobs import _expire_inactive, _jobs
+
+    # Jobs past their deadline are marked expired lazily; settle them first.
+    await _expire_inactive({"userId": user_id, "_id": {"$in": ids}})
+    failed = _jobs().find(
+        {"_id": {"$in": ids}, "userId": user_id, "status": {"$in": list(_JOB_FAILED)}}, {"_id": 1},
+    )
+    return {str(job["_id"]) async for job in failed}
+
+
+def _mark_failed(group: dict) -> dict:
+    group["status"] = "failed"
+    for row in group["policyReports"]:
+        if row["status"] not in _ROW_FINISHED:
+            row["status"] = "failed"
+            row["outcome"] = classify_outcome("failed", row.get("overallStatus") or "")
+            row["questions"] = []
+    return group
+
+
+def _session_group(session: MultiPolicyAnalysisSession, reports_by_id: dict, failed: set) -> dict:
+    group = _multi_group(session, reports_by_id)
+    return _mark_failed(group) if str(session.id) in failed else group
+
+
 async def _reports_for_sessions(user_id: str, sessions) -> dict:
     ids = {
         ObjectId(entry.report_id)
@@ -238,7 +274,9 @@ async def get_report_group(user_id: str, group_id: str) -> Optional[dict]:
     owned = {"_id": ObjectId(group_id), "userId": user_id}
     session = await MultiPolicyAnalysisSession.find_one(owned)
     if session:
-        return _multi_group(session, await _reports_for_sessions(user_id, [session]))
+        return _session_group(
+            session, await _reports_for_sessions(user_id, [session]), await _failed_jobs(user_id, [session]),
+        )
     report = await AnalysisReport.find_one(owned, _UNGROUPED_REPORT_CLAUSE)
     return _single_group(report) if report else None
 
@@ -274,7 +312,8 @@ async def list_report_groups(user_id: str, page: int = 1, limit: int = 10) -> di
     # so each policy row can show its report number and timings.
     reports_by_id = await _reports_for_sessions(user_id, sessions)
 
-    groups = [_multi_group(s, reports_by_id) for s in sessions]
+    failed = await _failed_jobs(user_id, sessions)
+    groups = [_session_group(s, reports_by_id, failed) for s in sessions]
     groups += [_single_group(r) for r in single_reports]
 
     groups.sort(key=lambda g: g.get("createdAt") or "", reverse=True)

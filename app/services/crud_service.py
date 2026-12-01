@@ -169,7 +169,9 @@ class CrudService:
         if self.entity_name == "Prescription" and stored_file and stored_file.mime_type not in PRESCRIPTION_MIME_TYPES:
             raise ValidationError("Upload a prescription as PDF, JPG or PNG.")
 
-    async def delete(self, user_id: str, doc_id: str, *, older_than: datetime | None = None) -> bool:
+    async def delete(
+        self, user_id: str, doc_id: str, *, older_than: datetime | None = None, only_if: dict | None = None,
+    ) -> bool:
         """Soft delete a document, or hard delete if no soft delete field."""
         try:
             doc = await self.model.find_one(
@@ -182,8 +184,9 @@ class CrudService:
             return False
             
         if older_than:
+            # [only_if] narrows the delete further, checked in the same write.
             result = await self.model.get_motor_collection().delete_one(
-                {"_id": doc.id, "userId": user_id, "updatedAt": {"$lt": older_than}}
+                {"_id": doc.id, "userId": user_id, "updatedAt": {"$lt": older_than}, **(only_if or {})}
             )
             if not result.deleted_count:
                 return False
@@ -244,6 +247,9 @@ class CrudService:
         query_conditions = [getattr(self.model, "user_id") == user_id]
         if hasattr(self.model, "is_deleted"):
             query_conditions.append(getattr(self.model, "is_deleted") == False)
+        if "upload_pending" in self.model.model_fields:
+            from app.models.upload_state import NOT_PENDING
+            query_conditions.append(NOT_PENDING)
         
         # Exact filters
         for k, v in filters.items():

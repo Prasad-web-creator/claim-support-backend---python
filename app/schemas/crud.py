@@ -34,6 +34,7 @@ class PolicyCreate(BaseModel):
     mimeType: Optional[str] = ""
     fileSize: Optional[int] = 0
     extractedPolicyText: Optional[str] = ""
+    uploadPending: Optional[bool] = None
     agreement: Optional[AgreementSchema] = None
 
     @field_validator(
@@ -87,6 +88,7 @@ class PrescriptionCreate(BaseModel):
     fileSize: Optional[int] = 0
     isManual: Optional[bool] = False
     extractedPrescriptionText: Optional[str] = ""
+    uploadPending: Optional[bool] = None
     agreement: Optional[AgreementSchema] = None
 
     @field_validator(

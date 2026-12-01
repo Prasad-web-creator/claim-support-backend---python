@@ -57,7 +57,8 @@ async def lifespan(app: FastAPI):
         await initialize_analysis_jobs()
         worker = start_analysis_job_worker()
         app.state.analysis_worker = worker
-        if settings.ORPHAN_CLEANUP_ENABLED or settings.STORAGE_MONITOR_ENABLED or settings.DOCUMENT_RETENTION_DAYS:
+        if (settings.ORPHAN_CLEANUP_ENABLED or settings.STORAGE_MONITOR_ENABLED or settings.DOCUMENT_RETENTION_DAYS
+                or settings.PENDING_UPLOAD_GRACE_MINUTES):
             scheduler.add_job(
                 run_due_maintenance,
                 "interval",
