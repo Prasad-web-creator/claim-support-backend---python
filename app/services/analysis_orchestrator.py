@@ -46,14 +46,19 @@ def _safe_parse_datetime(d_val):
 
 
 def _safe_parse_float(val):
-    if val is None:
+    """A rupee amount the extractor returned, e.g. 1000000 or "Rs. 10,00,000".
+
+    The currency prefix is stripped before parsing: keeping every "." would turn the dot of
+    "Rs." into a decimal point ("Rs. 10,00,000" -> ".1000000" -> 0.1).
+    """
+    if val is None or isinstance(val, bool):
         return None
-    try:
-        import re
-        cleaned = re.sub(r"[^\d.]", "", str(val))
-        return float(cleaned) if cleaned else None
-    except Exception:
-        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    import re
+    text = re.sub(r"^\s*(?:₹|INR|Rs\.?)\s*", "", str(val), flags=re.IGNORECASE).replace(",", "")
+    match = re.search(r"\d+(?:\.\d+)?", text)
+    return float(match.group()) if match else None
 
 
 async def _fetch_file_bytes_by_gridfs_id(file_id: str, user_id: str) -> tuple[bytes, str]:

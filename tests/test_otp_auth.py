@@ -228,8 +228,10 @@ async def test_legacy_account_can_verify_email_from_its_profile(client):
 @pytest.mark.asyncio
 async def test_no_duplicate_email_or_phone_accounts(client):
     assert (await _register_via(client)).status_code == 201
-    for email, phone in [("A@b.com", "9123456789"), ("new@b.com", PHONE)]:
-        assert (await _register_via(client, email=email, phone=phone)).status_code == 400
+    # A duplicate email is now rejected when the code is requested, before any email is sent.
+    r = await client.post("/auth/send-otp", json={"channel": "email", "purpose": "register", "email": "A@b.com"})
+    assert r.status_code == 400
+    assert (await _register_via(client, email="new@b.com", phone=PHONE)).status_code == 400
 
 
 @pytest.mark.asyncio
@@ -381,21 +383,22 @@ async def test_email_registration_without_phone_allows_many_users(client):
         assert r.json()["user"]["phone"] is None
 
 
-async def test_email_otp_responses_hide_account_presence_until_inbox_proof(client):
-    assert (await _register_via(client)).status_code == 201
-    contacts = [{"channel": "email", "email": email} for email in (EMAIL, "n@b.com")]
-    for purpose in ("login", "register"):
-        receipts = [await client.post("/auth/send-otp", json={**body, "purpose": purpose}) for body in contacts]
-        assert [receipt.status_code for receipt in receipts] == [200, 200]
-        first, second = [receipt.json() for receipt in receipts]
-        for key in ("destination", "message"):
-            first.pop(key)
-            second.pop(key)
-        assert first == second and first["testOtp"] is None
+async def test_send_otp_checks_account_presence_before_sending(client):
+    from app.models.otp import OtpCode
 
-    failures = [await client.post("/auth/login", json={**body, "otp": "000000"}) for body in contacts]
-    assert [result.status_code for result in failures] == [400, 400]
-    assert failures[0].json() == failures[1].json()
+    assert (await _register_via(client)).status_code == 201
+    await OtpCode.get_motor_collection().delete_many({})
+
+    r = await client.post("/auth/send-otp", json={"channel": "email", "purpose": "login", "email": "n@b.com"})
+    assert r.status_code == 404
+    assert "No account found" in r.text
+    r = await client.post("/auth/send-otp", json={"channel": "email", "purpose": "register", "email": "A@B.com"})
+    assert r.status_code == 400
+    assert "already registered" in r.text
+    assert await OtpCode.find_all().count() == 0  # no code is sent when the account check fails
+
+    assert (await client.post("/auth/send-otp", json={"channel": "email", "purpose": "login", "email": EMAIL})).status_code == 200
+    assert (await client.post("/auth/send-otp", json={"channel": "email", "purpose": "register", "email": "n@b.com"})).status_code == 200
 
 
 async def test_otp_reservation_and_verification_are_atomic(client, monkeypatch):
@@ -436,7 +439,7 @@ async def test_email_send_is_rate_limited_across_recipients_for_the_same_ip(clie
     monkeypatch.setattr(settings, "OTP_SEND_RATE_LIMIT", "1/minute")
     limiter.reset()
     try:
-        body = {"channel": "email", "purpose": "login"}
+        body = {"channel": "email", "purpose": "register"}
         assert (await client.post("/auth/send-otp", json={**body, "email": "first@example.com"})).status_code == 200
         assert (await client.post("/auth/send-otp", json={**body, "email": "second@example.com"})).status_code == 429
     finally:

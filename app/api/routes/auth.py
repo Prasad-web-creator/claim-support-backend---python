@@ -107,8 +107,17 @@ async def _check_not_registered(phone: Optional[str], email: str) -> None:
 @router.post("/send-otp")
 @limiter.limit(lambda: settings.OTP_SEND_RATE_LIMIT)
 async def send_otp_route(request: Request, body: SendOtpRequest):
-    """Send a login or registration OTP by email."""
-    return _sent_payload(await send_otp(normalize_email(body.email), body.purpose, body.language))
+    """Send a login or registration OTP by email.
+
+    Account presence is checked before sending so the app can tell the user to register (or log in)
+    on the email screen, instead of only after they have entered the code.
+    """
+    email = normalize_email(body.email)
+    if body.purpose == "login" and not await _find_by_email(email):
+        raise HTTPException(status_code=404, detail="No account found with this email address. Please register first.")
+    if body.purpose == "register":
+        await _check_not_registered(None, email)
+    return _sent_payload(await send_otp(email, body.purpose, body.language))
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -138,7 +147,6 @@ async def register(request: Request, body: RegisterRequest):
 async def login(request: Request, body: LoginRequest):
     """Log in with an emailed OTP."""
     target = normalize_email(body.email)
-    # Complete the same challenge for all valid email addresses before checking account presence.
     await verify_otp(target, "login", body.otp)
     user = await _find_by_email(target)
     if not user:
